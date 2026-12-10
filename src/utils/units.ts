@@ -41,5 +41,13 @@ export const formatWeight = (grams: number, unit: WeightUnit) => {
     : `${value.toFixed(decimals)} ${symbol}`
 }
 
-export const formatParts = (parts: number) =>
-  `${parts} ${parts === 1 ? 'part' : 'parts'}`
+// Fractions of a part, in eighths
+const EIGHTHS = ['', '1/8', '1/4', '3/8', '1/2', '5/8', '3/4', '7/8']
+
+export const formatParts = (parts: number) => {
+  const eighths = Math.round(parts * 8)
+  const whole = Math.floor(eighths / 8)
+  const fraction = EIGHTHS[eighths % 8]
+  const amount = !fraction ? whole : whole ? `${whole} ${fraction}` : fraction
+  return `${amount} ${parts <= 1 ? 'part' : 'parts'}`
+}

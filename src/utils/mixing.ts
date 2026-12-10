@@ -23,7 +23,7 @@ export type GapReason =
   'too-vivid' | 'too-muted' | 'too-light' | 'too-dark' | 'hue'
 
 // Mixes within this distance of the closest one look the same, so the one with fewer clays wins
-export const DELTA_E_TOLERANCE = 0.015
+export const DELTA_E_TOLERANCE = 0.01
 
 // Smaller amounts are left out of recipes (0.1 g in 50 g)
 const MIN_FRACTION = 0.002
@@ -32,10 +32,16 @@ const MIN_FRACTION = 0.002
 const LOGIT_RANGE = 7
 
 // Whole parts within this distance of the exact mix look the same as it
-const ROUNDING_TOLERANCE = 0.01
+const ROUNDING_TOLERANCE = 0.005
 
 // Most multiples of the smallest clay tried before settling for the closest rounding
 const MAX_SMALLEST_PARTS = 20
+
+// Recipes whose largest part is bigger than this are split into halves, quarters or eighths
+const MAX_PARTS = 20
+
+// Splitting into eighths at most keeps the smallest clay, at least 1 whole part, to ⅛ part or more
+const MAX_DIVISOR = 8
 
 // Clay colours only: each is reused in thousands of mixes during a search, while
 // target and mix colours are one-offs that would fill the cache
@@ -312,7 +318,22 @@ export const pickBest = (recipes: Recipe[]): Recipe | null => {
   )
 }
 
-// The recipe in whole parts. The smallest clay is at least 1 part.
+// Splits the parts of a big recipe in half until the largest is MAX_PARTS or less,
+// so it is easier to measure. The ratio, and so the colour, stays the same.
+const splitBigRecipe = (recipe: Recipe): Recipe => {
+  const largest = Math.max(...recipe.ingredients.map(({ parts = 0 }) => parts))
+  let divisor = 1
+  while (largest / divisor > MAX_PARTS && divisor < MAX_DIVISOR) divisor *= 2
+  return {
+    ...recipe,
+    ingredients: recipe.ingredients.map((ingredient) => ({
+      ...ingredient,
+      parts: (ingredient.parts ?? 0) / divisor,
+    })),
+  }
+}
+
+// The recipe in parts. Big recipes are split, so the smallest clay can be as little as ⅛ part.
 // Rounding to whole parts could change the mix colour.
 export const roundToParts = (targetHex: string, recipe: Recipe): Recipe => {
   const target = new Color(targetHex)
@@ -339,13 +360,13 @@ export const roundToParts = (targetHex: string, recipe: Recipe): Recipe => {
     const mixed = mixClays(ingredients)
     const distance = deltaE(mixed, exactColour)
     const result = { ingredients, ...describeMix(mixed, target) }
-    if (distance <= ROUNDING_TOLERANCE) return result
+    if (distance <= ROUNDING_TOLERANCE) return splitBigRecipe(result)
     if (!closest || distance < closest.distance) closest = { result, distance }
   }
-  return closest!.result
+  return splitBigRecipe(closest!.result)
 }
 
-// The best recipe, exact (for weights) and rounded (for whole parts)
+// The best recipe, exact (for weights) and rounded (for parts)
 export const findBestRecipe = (
   targetHex: string,
   clays: Clay[]

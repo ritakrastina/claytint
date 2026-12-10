@@ -36,8 +36,16 @@ describe('formatWeight', () => {
 })
 
 describe('formatParts', () => {
-  it('uses the singular only for one part', () => {
+  it('uses the singular for one part or less', () => {
     expect(formatParts(1)).toBe('1 part')
+    expect(formatParts(0.5)).toBe('1/2 part')
     expect(formatParts(2)).toBe('2 parts')
+  })
+
+  it('writes eighths as fractions', () => {
+    expect(formatParts(0.125)).toBe('1/8 part')
+    expect(formatParts(2.5)).toBe('2 1/2 parts')
+    expect(formatParts(31.125)).toBe('31 1/8 parts')
+    expect(formatParts(1.75)).toBe('1 3/4 parts')
   })
 })

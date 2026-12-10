@@ -30,8 +30,12 @@ const partsOf = (clays: Clay[], parts: Parts) => {
   }))
 }
 
-const wholeParts = (recipe: Recipe) =>
+const partsList = (recipe: Recipe) =>
   recipe.ingredients.map(({ parts = 0 }) => parts)
+
+// Parts come in eighths, down to ⅛
+const isEighths = (parts: number) =>
+  Number.isInteger(parts * 8) && parts >= 0.125
 
 const chartErrors = FIMO_CHART.map(({ recipe, parts, hex }) => ({
   recipe,
@@ -83,16 +87,12 @@ describe('findBestRecipe', () => {
     expect(fractions).toEqual([...fractions].sort((a, b) => b - a))
   })
 
-  it('rounds the same clays to whole parts', () => {
+  it('rounds the same clays to parts in eighths', () => {
     const { exact, rounded } = findBestRecipe('#7e25b3', FIMO)!
     expect(rounded.ingredients.map(({ clay }) => clay)).toEqual(
       exact.ingredients.map(({ clay }) => clay)
     )
-    expect(
-      wholeParts(rounded).every(
-        (parts) => Number.isInteger(parts) && parts >= 1
-      )
-    ).toBe(true)
+    expect(partsList(rounded).every(isEighths)).toBe(true)
   })
 
   it('finds a mix at least as close as any 1, 2 or 3 clays', () => {
@@ -161,37 +161,50 @@ describe('roundToParts', () => {
     }
   }
 
-  it('keeps a lopsided chart recipe as it is', () => {
+  it('keeps a recipe of up to 20 parts in whole parts', () => {
+    const recipe = exact({ Y: 20, R: 1 })
+    expect(partsList(roundToParts(recipe.hex, recipe))).toEqual([20, 1])
+  })
+
+  it('splits a recipe of up to 40 parts in half', () => {
+    const recipe = exact({ Y: 30, R: 1 })
+    expect(partsList(roundToParts(recipe.hex, recipe))).toEqual([15, 0.5])
+  })
+
+  it('splits a recipe of up to 80 parts in quarters', () => {
     const recipe = exact({ Y: 80, R: 1 })
-    expect(wholeParts(roundToParts(recipe.hex, recipe))).toEqual([80, 1])
+    expect(partsList(roundToParts(recipe.hex, recipe))).toEqual([20, 0.25])
+  })
+
+  it('splits a bigger recipe in eighths at most', () => {
+    const recipe = exact({ W: 300, K: 1 })
+    expect(partsList(roundToParts(recipe.hex, recipe))).toEqual([37.5, 0.125])
   })
 
   it('scales up when 1 part for the smallest clay would change the colour', () => {
     const recipe = exact({ Y: 3, B: 2 })
-    expect(wholeParts(roundToParts(recipe.hex, recipe))).toEqual([3, 2])
+    expect(partsList(roundToParts(recipe.hex, recipe))).toEqual([3, 2])
   })
 
   it('uses 1 part for a single clay', () => {
     const recipe = exact({ W: 1 })
-    expect(wholeParts(roundToParts(recipe.hex, recipe))).toEqual([1])
+    expect(partsList(roundToParts(recipe.hex, recipe))).toEqual([1])
   })
 
   it('stays close to the exact mix', () => {
     const recipe = findBestRecipe('#7e25b3', FIMO)!.exact
     const rounded = roundToParts('#7e25b3', recipe)
     expect(deltaE(new Color(rounded.hex), new Color(recipe.hex))).toBeLessThan(
-      0.011
+      0.006
     )
-    expect(Math.min(...wholeParts(rounded))).toBeGreaterThanOrEqual(1)
+    expect(partsList(rounded).every(isEighths)).toBe(true)
   })
 
   it('gives up on rounding when the mix can never match its hex', () => {
     const recipe = { ...exact({ Y: 3, B: 2 }), hex: '#ff00ff' }
-    const parts = wholeParts(roundToParts(recipe.hex, recipe))
+    const parts = partsList(roundToParts(recipe.hex, recipe))
     expect(parts).toHaveLength(2)
-    expect(parts.every((parts) => Number.isInteger(parts) && parts >= 1)).toBe(
-      true
-    )
+    expect(parts.every(isEighths)).toBe(true)
   })
 })
 
