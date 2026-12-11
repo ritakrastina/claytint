@@ -19,6 +19,7 @@ import {
 const palette = (id: string) => PALETTES.find((palette) => palette.id === id)!
 const FIMO = palette('fimo-professional-tc').clays
 const PRIMARY = palette('primary').clays
+const CMYK = palette('cmyk').clays
 
 const clay = (clays: Clay[], id: string) => clays.find((c) => c.id === id)!
 
@@ -112,6 +113,35 @@ describe('findBestRecipe', () => {
         expect(closest).toBeLessThanOrEqual(best + 1e-3)
       }
     }
+  })
+
+  it('uses fewer clays when they look the same as more', () => {
+    const recipe = findBestRecipe('#4aa2b6', FIMO)!.exact
+    expect(recipe.ingredients).toHaveLength(3)
+    expect(recipe.deltaE).toBeLessThan(DELTA_E_TOLERANCE)
+  })
+
+  it('adds a clay that brings the mix noticeably closer', () => {
+    const recipe = findBestRecipe('#dc4044', FIMO)!.exact
+    expect(recipe.ingredients).toHaveLength(3)
+    expect(recipe.deltaE).toBeLessThan(0.006)
+  })
+
+  it('finds a mix that does not grow from the closest pair', () => {
+    // the closest pair is yellow and black, the closest 3 clays are cyan, magenta and yellow
+    const threeClays = findRecipes('#948a58', CMYK)[2]
+    expect(threeClays.ingredients.map(({ clay }) => clay.id).sort()).toEqual([
+      'C',
+      'M',
+      'Y',
+    ])
+    expect(threeClays.deltaE).toBeLessThan(0.001)
+  })
+
+  it('holds a clay at the smallest amount when a trace of it helps', () => {
+    const { ingredients, deltaE } = findBestRecipe('#b1a6ed', CMYK)!.exact
+    expect(deltaE).toBeLessThan(0.001)
+    expect(ingredients.at(-1)!.fraction).toBeCloseTo(0.002, 4)
   })
 
   it('returns null without clays', () => {

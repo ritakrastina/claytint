@@ -25,11 +25,20 @@ export type GapReason =
 // Mixes within this distance of the closest one look the same, so the one with fewer clays wins
 export const DELTA_E_TOLERANCE = 0.01
 
-// Smaller amounts are left out of recipes (0.1 g in 50 g)
+// Every clay in a recipe is at least this share of the mix (0.1 g in 50 g)
 const MIN_FRACTION = 0.002
 
-// Logit range for the search: about 1 part in 1000 at either end
-const LOGIT_RANGE = 7
+// Logit range for the search: wide enough to hold a clay at MIN_FRACTION
+const LOGIT_RANGE = 12
+
+// Share a clay added to a mix starts the search at
+const ADDED_FRACTION = 0.02
+
+// The search stops adding clays once one more brings the mix less than this much closer
+const GROWTH_TOLERANCE = 0.0001
+
+// The search adds clays to this many of the closest pairs
+const STARTS = 5
 
 // Whole parts within this distance of the exact mix look the same as it
 const ROUNDING_TOLERANCE = 0.005
@@ -130,12 +139,8 @@ const makeRecipe = (
   clays: Clay[],
   fractions: number[]
 ): Recipe => {
-  const kept = clays
+  const ingredients = clays
     .map((clay, i) => ({ clay, fraction: fractions[i] }))
-    .filter(({ fraction }) => fraction >= MIN_FRACTION)
-  const total = kept.reduce((sum, { fraction }) => sum + fraction, 0)
-  const ingredients = kept
-    .map(({ clay, fraction }) => ({ clay, fraction: fraction / total }))
     .sort((a, b) => b.fraction - a.fraction)
 
   return { ingredients, ...describeMix(mixClays(ingredients), target) }
@@ -202,8 +207,9 @@ const nelderMead = (
   return simplex.reduce((a, b) => (b.value < a.value ? b : a)).x
 }
 
-// Finds the best proportions of the given clays, searching in log-ratio space so
-// lopsided mixes (1 part to 120) are as easy to reach as even ones
+// Finds the best proportions of exactly these clays. Each clay gets MIN_FRACTION
+// and the search shares out the rest in log-ratio space, so lopsided mixes (1 part
+// to 120) are as easy to reach as even ones, and a trace can sit at the minimum.
 const optimise = (
   target: Color,
   clays: Clay[],
@@ -212,7 +218,9 @@ const optimise = (
   if (clays.length === 1) return makeRecipe(target, clays, [1])
 
   // logits relative to the first clay, which stays at 0
-  const toFractions = (x: number[]) => softmax([0, ...x])
+  const spare = 1 - clays.length * MIN_FRACTION
+  const toFractions = (x: number[]) =>
+    softmax([0, ...x]).map((share) => MIN_FRACTION + spare * share)
   const error = (x: number[]) => {
     const fractions = toFractions(x)
     const ingredients = clays.map((clay, i) => ({
@@ -224,10 +232,9 @@ const optimise = (
 
   let start: number[]
   if (startFractions) {
-    const base = Math.max(startFractions[0], 1e-3)
     start = startFractions
       .slice(1)
-      .map((fraction) => Math.log(Math.max(fraction, 1e-3) / base))
+      .map((fraction) => Math.log(fraction / startFractions[0]))
   } else if (clays.length === 2) {
     // scan the ratio first, as the error can have more than one dip
     const steps = 15
@@ -252,60 +259,72 @@ const optimise = (
   return makeRecipe(target, clays, toFractions(x))
 }
 
+const closer = (a: Recipe, b: Recipe) => (b.deltaE < a.deltaE ? b : a)
+
+// Closest recipe for each number of clays, fewest clays first
+const bestByCount = (recipes: Recipe[]): Recipe[] => {
+  // Indexed by clay count, so the gaps drop out and the order comes for free
+  const byCount: Recipe[] = []
+  for (const recipe of recipes) {
+    const count = recipe.ingredients.length
+    byCount[count] = byCount[count] ? closer(byCount[count], recipe) : recipe
+  }
+  return byCount.filter(Boolean)
+}
+
 // Best mix for each number of clays, fewest clays first.
 // The last one is the closest colour these clays can make.
 export const findRecipes = (targetHex: string, clays: Clay[]): Recipe[] => {
   if (clays.length === 0) return []
   const target = new Color(targetHex)
 
-  const candidates = [
-    ...clays.map((clay) => optimise(target, [clay])),
-    ...clays.flatMap((a, i) =>
-      clays.slice(i + 1).map((b) => optimise(target, [a, b]))
-    ),
-  ]
+  // Each set of clays is tuned once
+  const tuned = new Map<string, Recipe>()
+  const tune = (mixture: Clay[], startFractions?: number[]) => {
+    const key = mixture
+      .map((clay) => clays.indexOf(clay))
+      .sort((a, b) => a - b)
+      .join()
+    let recipe = tuned.get(key)
+    if (!recipe) {
+      recipe = optimise(target, mixture, startFractions)
+      tuned.set(key, recipe)
+    }
+    return recipe
+  }
 
-  // Closest colour using every clay, started from the best singles and pairs
-  const seeds = [...candidates]
-    .sort((a, b) => a.deltaE - b.deltaE)
-    .slice(0, 3)
-    .map(({ ingredients }) =>
-      clays.map(
-        (clay) =>
-          (ingredients.find((ingredient) => ingredient.clay === clay)
-            ?.fraction ?? 0) + 0.01
+  // Mixes with one more clay, each started from the recipe's proportions
+  const unused = ({ ingredients }: Recipe) =>
+    clays.filter((clay) =>
+      ingredients.every((ingredient) => ingredient.clay !== clay)
+    )
+  const addClay = (recipe: Recipe) =>
+    unused(recipe).map((clay) =>
+      tune(
+        [...recipe.ingredients.map((ingredient) => ingredient.clay), clay],
+        [...recipe.ingredients.map(({ fraction }) => fraction), ADDED_FRACTION]
       )
     )
-  let current: Recipe = [undefined, ...seeds]
-    .map((seed) => optimise(target, clays, seed))
-    .reduce((a, b) => (b.deltaE < a.deltaE ? b : a))
-  candidates.push(current)
 
-  // Leave out one clay at a time, whichever loses the least
-  while (current.ingredients.length > 2) {
-    const { ingredients } = current
-    current = ingredients
-      .map((_, skip) => {
-        const remaining = ingredients.filter((_, i) => i !== skip)
-        return optimise(
-          target,
-          remaining.map(({ clay }) => clay),
-          remaining.map(({ fraction }) => fraction)
-        )
-      })
-      .reduce((a, b) => (b.deltaE < a.deltaE ? b : a))
-    candidates.push(current)
-  }
+  // Every single clay and pair
+  const pairs = clays.flatMap((a, i) => {
+    tune([a])
+    return clays.slice(i + 1).map((b) => tune([a, b]))
+  })
 
-  // Indexed by clay count, so the gaps drop out and the order comes for free
-  const byCount: Recipe[] = []
-  for (const recipe of candidates) {
-    const best = byCount[recipe.ingredients.length]
-    if (!best || recipe.deltaE < best.deltaE) {
-      byCount[recipe.ingredients.length] = recipe
+  // From each of the closest pairs, add the clay that brings the mix closest, while
+  // one does. The best 3-clay mix often doesn't contain the best pair, so one start
+  // isn't enough.
+  const starts = pairs.sort((a, b) => a.deltaE - b.deltaE).slice(0, STARTS)
+  for (let current of starts) {
+    while (current.ingredients.length < clays.length) {
+      const next = addClay(current).reduce(closer)
+      if (next.deltaE > current.deltaE - GROWTH_TOLERANCE) break
+      current = next
     }
   }
-  return byCount.filter(Boolean)
+
+  return bestByCount([...tuned.values()])
 }
 
 // The closest mix, using fewer clays when that looks the same
